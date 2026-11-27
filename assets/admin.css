@@ -1,13 +1,13 @@
-/* WP Maintenance Checklist — Isolated, WCAG 2.2 AA Color-Coded Admin UI */
+/* Fairshare Maintenance Visit Checklist — Refined WCAG 2.2 AA Admin UI (v3.2.0) */
 .fmvc-root {
   --fmvc-bg: #ffffff;
-  --fmvc-surface: #fafafa;
-  --fmvc-border: #e4e4e7;
-  --fmvc-border-strong: #a1a1aa;
-  --fmvc-text: #09090b;
-  --fmvc-muted: #52525b;
-  --fmvc-accent: #09090b;
-  --fmvc-accent-hover: #27272a;
+  --fmvc-surface: #f8fafc;
+  --fmvc-border: #e2e8f0;
+  --fmvc-border-strong: #94a3b8;
+  --fmvc-text: #0f172a;
+  --fmvc-muted: #475569;
+  --fmvc-accent: #0f172a;
+  --fmvc-accent-hover: #1e293b;
   --fmvc-accent-fg: #ffffff;
   --fmvc-green-bg: #ecfdf5;
   --fmvc-green-border: #16a34a;
@@ -19,9 +19,10 @@
   --fmvc-red-text: #991b1b;
   --fmvc-red-solid: #b91c1c;
   --fmvc-red-solid-hover: #991b1c;
+  --fmvc-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
 
-  max-width: 1160px;
-  margin: 18px 20px 48px 0;
+  max-width: 1180px;
+  margin: 20px 20px 56px 0;
   color: var(--fmvc-text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   line-height: 1.5;
@@ -44,21 +45,25 @@
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--fmvc-border);
+  gap: 14px;
+  padding: 18px 20px;
+  background: var(--fmvc-bg);
+  border: 1px solid var(--fmvc-border);
+  border-radius: 10px;
+  box-shadow: var(--fmvc-shadow);
 }
 
 .fmvc-root .fmvc-top h1 {
   margin: 0;
   padding: 0;
-  font-size: 21px;
-  font-weight: 600;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
   color: var(--fmvc-text);
 }
 
 .fmvc-root .fmvc-sub {
-  margin: 4px 0 0;
+  margin: 3px 0 0;
   font-size: 13px;
   color: var(--fmvc-muted);
 }
@@ -71,27 +76,31 @@
 
 .fmvc-root .fmvc-btn {
   appearance: none;
-  border: 1px solid #d4d4d8;
+  border: 1px solid #cbd5e1;
   background: var(--fmvc-bg);
   color: var(--fmvc-text);
   min-height: 36px;
   padding: 6px 13px;
-  border-radius: 6px;
+  border-radius: 7px;
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
   text-decoration: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease, transform 0.08s ease;
 }
 
 .fmvc-root .fmvc-btn:hover {
-  background: #f4f4f5;
+  background: #f1f5f9;
   border-color: var(--fmvc-border-strong);
   color: var(--fmvc-text);
+}
+
+.fmvc-root .fmvc-btn:active:not(:disabled) {
+  transform: translateY(0.5px);
 }
 
 .fmvc-root .fmvc-btn:disabled {
@@ -136,15 +145,28 @@
 }
 
 .fmvc-root .fmvc-btn-sm {
-  min-height: 28px;
+  min-height: 29px;
   padding: 3px 9px;
   font-size: 12px;
+}
+
+.fmvc-root .fmvc-btn-chip {
+  min-height: 30px;
+  padding: 4px 11px;
+  font-size: 12px;
+  border-radius: 999px;
+}
+
+.fmvc-root .fmvc-btn-chip.is-active {
+  background: var(--fmvc-accent);
+  border-color: var(--fmvc-accent);
+  color: #ffffff;
 }
 
 .fmvc-root .fmvc-spinner {
   width: 14px;
   height: 14px;
-  border: 2px solid #d4d4d8;
+  border: 2px solid #cbd5e1;
   border-top-color: var(--fmvc-accent);
   border-radius: 50%;
   display: inline-block;
@@ -156,11 +178,12 @@
 }
 
 .fmvc-root .fmvc-progress {
-  margin: 12px 0;
-  padding: 12px 14px;
+  margin: 14px 0 0;
+  padding: 13px 16px;
   border: 1px solid var(--fmvc-accent);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--fmvc-bg);
+  box-shadow: var(--fmvc-shadow);
 }
 
 .fmvc-root .fmvc-progress-label {
@@ -171,7 +194,7 @@
 .fmvc-root .fmvc-progress-track {
   width: 100%;
   height: 8px;
-  background: #e4e4e7;
+  background: #e2e8f0;
   border-radius: 999px;
   overflow: hidden;
 }
@@ -184,21 +207,67 @@
 }
 
 .fmvc-root .fmvc-banner {
-  margin: 12px 0;
-  padding: 10px 14px;
-  border: 1px solid var(--fmvc-accent);
-  background: var(--fmvc-surface);
-  border-radius: 6px;
+  margin: 14px 0 0;
+  padding: 11px 15px;
+  border: 1px solid var(--fmvc-border-strong);
+  border-left: 4px solid var(--fmvc-accent);
+  background: var(--fmvc-bg);
+  border-radius: 8px;
   font-size: 13px;
+  font-weight: 500;
+  color: var(--fmvc-text);
+  box-shadow: var(--fmvc-shadow);
+}
+
+.fmvc-root .fmvc-banner-ok {
+  border-left-color: var(--fmvc-green-solid);
+  background: var(--fmvc-green-bg);
+  color: var(--fmvc-green-text);
+}
+
+.fmvc-root .fmvc-banner-err {
+  border-left-color: var(--fmvc-red-solid);
+  background: var(--fmvc-red-bg);
+  color: var(--fmvc-red-text);
+}
+
+.fmvc-root .fmvc-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.fmvc-root .fmvc-kpi {
+  background: var(--fmvc-bg);
+  border: 1px solid var(--fmvc-border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  box-shadow: var(--fmvc-shadow);
+}
+
+.fmvc-root .fmvc-kpi-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--fmvc-muted);
+}
+
+.fmvc-root .fmvc-kpi-val {
+  font-size: 22px;
+  font-weight: 700;
+  margin-top: 4px;
   color: var(--fmvc-text);
 }
 
 .fmvc-root .fmvc-box {
   background: var(--fmvc-bg);
   border: 1px solid var(--fmvc-border);
-  border-radius: 8px;
-  padding: 16px 18px;
+  border-radius: 10px;
+  padding: 18px 20px;
   margin-top: 16px;
+  box-shadow: var(--fmvc-shadow);
 }
 
 .fmvc-root .fmvc-box-head {
@@ -207,13 +276,15 @@
   justify-content: space-between;
   align-items: center;
   gap: 10px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #f1f5f9;
 }
 
 .fmvc-root .fmvc-box-head h2 {
   margin: 0;
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--fmvc-text);
@@ -233,13 +304,18 @@
 .fmvc-root .fmvc-table th,
 .fmvc-root .fmvc-table td {
   text-align: left;
-  padding: 8px 10px;
-  border-bottom: 1px solid #f4f4f5;
+  padding: 9px 10px;
+  border-bottom: 1px solid #f1f5f9;
   vertical-align: middle;
+}
+
+.fmvc-root .fmvc-table tbody tr:hover {
+  background: #f8fafc;
 }
 
 .fmvc-root .fmvc-table th {
   font-size: 11px;
+  font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--fmvc-muted);
@@ -250,9 +326,9 @@
 .fmvc-root .fmvc-select,
 .fmvc-root .fmvc-input,
 .fmvc-root .fmvc-textarea {
-  border: 1px solid #d4d4d8;
-  border-radius: 5px;
-  padding: 6px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 6px 9px;
   min-height: 36px;
   font-size: 12.5px;
   font-weight: 500;
@@ -276,24 +352,26 @@
 }
 
 .fmvc-root .fmvc-select-neutral {
-  background: #f4f4f5;
-  border-color: #d4d4d8;
-  color: #3f3f46;
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #334155;
 }
 
 .fmvc-root .fmvc-textarea {
   width: 100%;
-  min-height: 70px;
+  min-height: 76px;
 }
 
 .fmvc-root .fmvc-pill {
-  display: inline-block;
-  padding: 2px 8px;
-  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
   font-size: 11.5px;
   font-weight: 600;
-  border: 1px solid #d4d4d8;
-  background: #f4f4f5;
+  border: 1px solid #cbd5e1;
+  background: #f1f5f9;
   color: var(--fmvc-text);
 }
 
@@ -318,8 +396,8 @@
 
 .fmvc-root .fmvc-check-card {
   border: 1px solid var(--fmvc-border);
-  border-radius: 6px;
-  padding: 12px;
+  border-radius: 8px;
+  padding: 13px 14px;
   background: var(--fmvc-surface);
   display: flex;
   flex-direction: column;
@@ -328,10 +406,39 @@
 
 .fmvc-root .fmvc-check-card label {
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--fmvc-muted);
+}
+
+.fmvc-root .fmvc-export-panel {
+  border: 1px solid var(--fmvc-border);
+  border-radius: 8px;
+  padding: 14px 16px;
+  background: var(--fmvc-surface);
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fmvc-root .fmvc-safety-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--fmvc-border);
+  background: var(--fmvc-surface);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.fmvc-root .fmvc-safety-bar.is-unlocked {
+  border-color: var(--fmvc-red-border);
+  background: var(--fmvc-red-bg);
+  color: var(--fmvc-red-text);
 }
 
 .fmvc-root .fmvc-inline {

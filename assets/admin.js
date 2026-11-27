@@ -12,6 +12,20 @@
   let state = null;
   let checklist = null;
   let isBusy = false;
+
+  // UI view state (ephemeral)
+  let deleteUnlocked = false;
+  let skipDeactivated = true; // Safe default: never update deactivated plugins unless unchecked
+  let pendingConfirmKey = null; // e.g., "user:5", "post:12", "cat:3", "log:log_123"
+  let pluginFilter = "all"; // all | updates | active | deactivated
+  let pluginSearch = "";
+  const exportOpts = {
+    statusFilter: "all", // all | yes | no | yes_no
+    includeSiteName: true,
+    includeHeaders: true,
+    includeSiteChecks: true,
+  };
+
   const pluginNotes = new Map();
 
   const STATUS_OPTS = ["Yes", "No", "Currently not for updation"];
@@ -31,8 +45,9 @@
     return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
   }
 
-  function notify(msg) {
+  function notify(msg, tone = "info") {
     banner.textContent = msg;
+    banner.className = "fmvc-banner" + (tone === "ok" ? " fmvc-banner-ok" : tone === "err" ? " fmvc-banner-err" : "");
     banner.hidden = false;
   }
 
@@ -51,9 +66,6 @@
     }
   }
 
-  /**
-   * Resilient REST fetch with timeout + safe handling for non-JSON 502/504 hosting responses.
-   */
   async function api(path, method = "GET", body = null, timeoutMs = 60000) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -74,7 +86,9 @@
       try {
         json = JSON.parse(rawText);
       } catch {
-        throw new Error(`Server returned HTTP ${res.status} (non-JSON response). Please wait a few seconds and retry.`);
+        const clean = rawText.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+        const snippet = clean ? " — " + clean.slice(0, 180) : "";
+        throw new Error(`Server returned HTTP ${res.status} (PHP error or non-JSON response)${snippet}`);
       }
       if (!res.ok || json.ok === false) {
         throw new Error(json.error || json.message || `Request failed (HTTP ${res.status})`);
@@ -90,9 +104,6 @@
     }
   }
 
-  /**
-   * Smooth 3-page batched crawler (uses 100% WordPress HTTP API, zero PHP timeouts, live progress).
-   */
   async function runBatchedCrawl(mode, labelPrefix = "Checking pages") {
     setProgress(true, `${labelPrefix}: purging cache & discovering pages…`, 10);
     const init = await api("/crawl-init", "POST", { mode }, 30000);
@@ -173,6 +184,25 @@
     }
   }
 
+  /**
+   * Renders a safe 2-step inline delete control:
+   * - Locked by default until "Unlock Delete Controls" is toggled ON.
+   * - Clicking Delete reveals inline "Confirm" + "Cancel" right on the row (no accidental deletes).
+   */
+  function renderDeleteControl(kind, id, labelText, btnText = "Delete") {
+    if (!deleteUnlocked) {
+      return `<span class="fmvc-muted" title="Toggle 'Unlock Delete Controls' in the top bar to enable">Locked</span>`;
+    }
+    const key = `${kind}:${id}`;
+    if (pendingConfirmKey === key) {
+      return `<div class="fmvc-inline">
+        <button type="button" class="fmvc-btn fmvc-btn-no fmvc-btn-sm fmvc-confirm-del" data-kind="${esc(kind)}" data-id="${esc(id)}" data-label="${esc(labelText)}">Confirm ${esc(btnText)}</button>
+        <button type="button" class="fmvc-btn fmvc-btn-sm fmvc-cancel-del">Cancel</button>
+      </div>`;
+    }
+    return `<button type="button" class="fmvc-btn fmvc-btn-sm fmvc-arm-del" data-key="${esc(key)}">${esc(btnText)}</button>`;
+  }
+
   function renderLastMaintenanceCard(lm) {
     if (!lm || !lm.entry) {
       return `<p class="fmvc-muted" style="margin:0 0 12px">No previous maintenance logged yet. This will be your first recorded visit.</p>`;
@@ -211,7 +241,7 @@
     ];
 
     return `
-      <div class="fmvc-inline" style="margin-top:12px;gap:6px" aria-label="Maintenance progress">
+      <div class="fmvc-inline" style="margin-top:10px;gap:6px" aria-label="Maintenance progress">
         ${steps
           .map(
             (s) =>
@@ -297,7 +327,7 @@
 
     const mismatchBar =
       cmp && !cmp.equal
-        ? `<div class="fmvc-banner" style="margin-top:10px">
+        ? `<div class="fmvc-banner fmvc-banner-err" style="margin-top:10px">
             <strong>Difference detected:</strong> ${esc(cmp.summary)}
             <div style="margin-top:8px">
               <button type="button" class="fmvc-btn" id="fmvc-accept-baseline">I checked the live site &amp; it looks fine — Set After as New Baseline</button>
@@ -322,7 +352,7 @@
       </div>
       ${mismatchBar}
       <details style="margin-top:10px">
-        <summary style="cursor:pointer;font-size:12.5px;color:#52525b">View per-page Before → After breakdown (${(before.pages || []).length} pages)</summary>
+        <summary style="cursor:pointer;font-size:12.5px;color:#475569">View per-page Before → After breakdown (${(before.pages || []).length} pages)</summary>
         <div class="fmvc-table-wrap" style="margin-top:8px">
           <table class="fmvc-table">
             <thead><tr><th>Page</th><th>HTTP</th><th>Sections</th><th>Menu</th><th>Links</th><th>Images</th><th>Words</th><th>Chars</th></tr></thead>
@@ -347,7 +377,7 @@
               <th>Timing</th>
               <th>Before → After (Pages · Sections · Images · Hyperlinks)</th>
               <th>Notes</th>
-              <th></th>
+              <th>Action</th>
             </tr>
           </thead>
           <tbody>
@@ -362,7 +392,7 @@
                   <td><span class="fmvc-pill">${esc(l.timing)}</span></td>
                   <td><span class="fmvc-muted">${esc(summary)}</span></td>
                   <td>${esc(l.notes || "—")}</td>
-                  <td><button type="button" class="fmvc-btn fmvc-btn-sm fmvc-del-log" data-id="${esc(l.id)}">Remove</button></td>
+                  <td>${renderDeleteControl("log", l.id, l.dateTime, "Remove")}</td>
                 </tr>`;
               })
               .join("")}
@@ -370,6 +400,100 @@
         </table>
       </div>
     `;
+  }
+
+  function getFilteredPluginsForView() {
+    const q = pluginSearch.trim().toLowerCase();
+    return state.plugins
+      .map((p, idx) => ({ p, idx }))
+      .filter(({ p }) => {
+        if (pluginFilter === "updates" && !p.updateAvailable) return false;
+        if (pluginFilter === "active" && !p.active) return false;
+        if (pluginFilter === "deactivated" && p.active) return false;
+        if (q && !p.name.toLowerCase().includes(q)) return false;
+        return true;
+      });
+  }
+
+  function buildSheetRows() {
+    const siteLabel = state.siteName ? `${state.siteName} (${state.siteUrl})` : state.siteUrl || "";
+
+    // Filter plugins based on user's Copy/Export selection
+    const allPlugins = state.plugins.length ? state.plugins : [{ name: "(no plugins)" }];
+    const filtered = allPlugins.filter((p) => {
+      const st = checklist.pluginStatuses[p.name] || "Currently not for updation";
+      if (exportOpts.statusFilter === "yes") return st === "Yes";
+      if (exportOpts.statusFilter === "no") return st === "No";
+      if (exportOpts.statusFilter === "yes_no") return st === "Yes" || st === "No";
+      return true;
+    });
+
+    const rows = [];
+
+    if (exportOpts.includeSiteChecks) {
+      const headers = [];
+      if (exportOpts.includeSiteName) headers.push("Website");
+      headers.push(
+        "Code run as per video",
+        "Updation Date",
+        "Wordpress version Updation",
+        "Theme Updation",
+        "Plugin Name",
+        "Plugin updation status",
+        "User check and update",
+        "Update WP email id",
+        "Uncheck user creation or post",
+        "Post check and take action",
+        "Post category",
+        "WP password change?",
+        "Comments"
+      );
+      if (exportOpts.includeHeaders) rows.push(headers);
+
+      const list = filtered.length ? filtered : [{ name: "(no matching plugins)" }];
+      list.forEach((p, i) => {
+        const status = filtered.length ? (checklist.pluginStatuses[p.name] || "Currently not for updation") : "—";
+        const row = [];
+        if (i === 0) {
+          if (exportOpts.includeSiteName) row.push(siteLabel);
+          row.push(
+            checklist.codeRun || "No",
+            checklist.date,
+            checklist.coreStatus,
+            checklist.themeStatus,
+            p.name,
+            status,
+            checklist.userCheck,
+            checklist.emailUpdated,
+            checklist.uncheckRegister,
+            checklist.postCheck,
+            checklist.categoryCheck,
+            checklist.passwordChange,
+            checklist.comments
+          );
+        } else {
+          if (exportOpts.includeSiteName) row.push("");
+          row.push("", "", "", "", p.name, status, "", "", "", "", "", "", "");
+        }
+        rows.push(row);
+      });
+    } else {
+      // Compact mode: ONLY Website (optional) + Date + Plugin Name + Plugin Status (no user/post/email check columns!)
+      const headers = [];
+      if (exportOpts.includeSiteName) headers.push("Website");
+      headers.push("Updation Date", "Plugin Name", "Plugin updation status");
+      if (exportOpts.includeHeaders) rows.push(headers);
+
+      filtered.forEach((p, i) => {
+        const status = checklist.pluginStatuses[p.name] || "Currently not for updation";
+        const row = [];
+        if (exportOpts.includeSiteName) row.push(i === 0 ? siteLabel : "");
+        row.push(i === 0 ? checklist.date : "", p.name, status);
+        rows.push(row);
+      });
+    }
+
+    return rows;
   }
 
   function render() {
@@ -397,7 +521,7 @@
       document.getElementById("fmvc-code-yes").addEventListener("click", async () => {
         const yesBtn = document.getElementById("fmvc-code-yes");
         yesBtn.disabled = true;
-        setProgress(true, "Starting fresh session: refreshing WordPress updates…", 35);
+        setProgress(true, "Starting fresh session: refreshing WordPress updates…", 10);
         try {
           state = await api("/start-session", "POST");
           initChecklist(state);
@@ -406,9 +530,9 @@
           state.afterCrawl = null;
           state.compare = null;
           render();
-          notify("Session started! Latest updates refreshed and today's Before baseline captured.");
+          notify("Session started! Latest updates refreshed and today's Before baseline captured.", "ok");
         } catch (e) {
-          notify("Could not start session: " + e.message);
+          notify("Could not start session: " + e.message, "err");
           yesBtn.disabled = false;
         } finally {
           setProgress(false);
@@ -423,20 +547,54 @@
     const activeCount = d.plugins.filter((p) => p.active).length;
     const inactiveCount = d.plugins.length - activeCount;
     const updatablePlugins = d.plugins.filter((p) => p.updateAvailable).length;
+    const visiblePlugins = getFilteredPluginsForView();
+    const previewRowCount = Math.max(0, buildSheetRows().length - (exportOpts.includeHeaders ? 1 : 0));
+
+    const crawlLabel = !d.beforeCrawl
+      ? "Not crawled"
+      : !d.compare
+      ? `${d.beforeCrawl.totals.okPages} pages baselined`
+      : d.compare.equal
+      ? "All Equal ✓"
+      : "Diff Detected";
 
     app.innerHTML = `
-      <!-- SESSION STATUS & PROGRESS STEPPER -->
-      <section class="fmvc-box" style="padding:12px 16px">
+      <!-- KPI OVERVIEW STRIP -->
+      <div class="fmvc-kpi-grid">
+        <div class="fmvc-kpi">
+          <div class="fmvc-kpi-label">Website</div>
+          <div class="fmvc-kpi-val" style="font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(d.siteName)}">${esc(d.siteName || d.siteUrl)}</div>
+        </div>
+        <div class="fmvc-kpi">
+          <div class="fmvc-kpi-label">Plugin Updates Waiting</div>
+          <div class="fmvc-kpi-val">${updatablePlugins} <span class="fmvc-muted" style="font-weight:500">/ ${d.plugins.length}</span></div>
+        </div>
+        <div class="fmvc-kpi">
+          <div class="fmvc-kpi-label">Active / Deactivated</div>
+          <div class="fmvc-kpi-val">${activeCount} <span class="fmvc-muted" style="font-weight:500">/ ${inactiveCount}</span></div>
+        </div>
+        <div class="fmvc-kpi">
+          <div class="fmvc-kpi-label">Before vs After Crawl</div>
+          <div class="fmvc-kpi-val" style="font-size:17px">${esc(crawlLabel)}</div>
+        </div>
+      </div>
+
+      <!-- SESSION STATUS, SAFETY LOCK & PROGRESS STEPPER -->
+      <section class="fmvc-box" style="padding:13px 16px">
         <div class="fmvc-inline" style="justify-content:space-between">
           <div class="fmvc-inline">
-            <strong>Session:</strong> <span class="fmvc-pill fmvc-pill-green">Active (${esc(c.date)})</span>
-            ${d.lastMaintenance && d.lastMaintenance.entry ? `<span class="fmvc-muted">· Previous visit: ${esc(d.lastMaintenance.entry.dateTime)} (${esc(d.lastMaintenance.entry.name)})</span>` : ""}
-            <label style="display:inline-flex;align-items:center;gap:6px;margin-left:10px;font-size:12.5px;cursor:pointer">
+            <span class="fmvc-pill fmvc-pill-green">Session Active (${esc(c.date)})</span>
+            ${d.phpVersion ? `<span class="fmvc-pill">PHP ${esc(d.phpVersion)}</span>` : ""}
+            <label class="fmvc-safety-bar ${deleteUnlocked ? "is-unlocked" : ""}" style="cursor:pointer">
+              <input type="checkbox" id="fmvc-unlock-delete"${deleteUnlocked ? " checked" : ""}>
+              ${deleteUnlocked ? "Delete Controls UNLOCKED (2-step confirm)" : "Delete Controls Locked (Safe Mode)"}
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#475569;cursor:pointer">
               <input type="checkbox" id="fmvc-ignore-minor"${c.ignoreMinorText ? " checked" : ""}>
-              Ignore minor text jitter (&le;10 words / &le;60 chars or 1%)
+              Ignore minor text jitter (&le;10 words / &le;60 chars)
             </label>
           </div>
-          <button type="button" class="fmvc-btn" id="fmvc-lock-gate">Start New Session</button>
+          <button type="button" class="fmvc-btn fmvc-btn-sm" id="fmvc-lock-gate">Start New Session</button>
         </div>
         ${renderStepper(d, c)}
       </section>
@@ -454,56 +612,65 @@
         <div id="fmvc-baseline-box">${renderBeforeAfterTable(d.beforeCrawl, d.afterCrawl, d.compare)}</div>
       </section>
 
-      <!-- STEP 2: WORDPRESS CORE UPDATE -->
-      <section class="fmvc-box">
-        <div class="fmvc-box-head">
-          <h2>Step 2 · WordPress Core Update</h2>
-        </div>
-        <div class="fmvc-table-wrap">
-          <table class="fmvc-table">
-            <thead><tr><th>Installed Version</th><th>Latest Version</th><th>Action</th><th>Sheet Status</th></tr></thead>
-            <tbody>
-              <tr>
-                <td><strong>WordPress ${esc(d.core.version)}</strong></td>
-                <td>${d.core.updateAvailable ? "<strong>" + esc(d.core.latestVersion) + "</strong> (Update available)" : "Up to date"}</td>
-                <td><a class="fmvc-btn" href="update-core.php" target="_blank" rel="noopener">Open WP Core Update</a></td>
-                <td>${selectHtml("fmvc-core-status", STATUS_OPTS, c.coreStatus, "WordPress core update status")}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
+      <!-- STEP 2 & 3: CORE & THEME SIDE BY SIDE -->
+      <div class="fmvc-row-grid">
+        <section class="fmvc-box">
+          <div class="fmvc-box-head">
+            <h2>Step 2 · WordPress Core</h2>
+          </div>
+          <div class="fmvc-inline" style="justify-content:space-between;margin-bottom:10px">
+            <div>
+              <strong>WordPress ${esc(d.core.version)}</strong><br>
+              <span class="fmvc-muted">${d.core.updateAvailable ? "Latest: " + esc(d.core.latestVersion) : "Up to date"}</span>
+            </div>
+            <a class="fmvc-btn" href="update-core.php" target="_blank" rel="noopener">Open Core Update</a>
+          </div>
+          <div class="fmvc-inline">
+            <span class="fmvc-muted">Sheet status:</span>
+            ${selectHtml("fmvc-core-status", STATUS_OPTS, c.coreStatus, "WordPress core update status")}
+          </div>
+        </section>
 
-      <!-- STEP 3: ACTIVE THEME UPDATE -->
-      <section class="fmvc-box">
-        <div class="fmvc-box-head">
-          <h2>Step 3 · Active Theme Update</h2>
-        </div>
-        <div class="fmvc-table-wrap">
-          <table class="fmvc-table">
-            <thead><tr><th>Active Theme</th><th>Version</th><th>Action</th><th>Sheet Status</th><th>Verification</th></tr></thead>
-            <tbody>
-              <tr>
-                <td><strong>${esc(d.theme.activeName)}</strong></td>
-                <td id="fmvc-ver-theme">${esc(d.theme.version)} ${d.theme.updateAvailable ? "→ <strong>" + esc(d.theme.latestVersion) + "</strong>" : "(Up to date)"}</td>
-                <td id="fmvc-act-theme">${
-                  d.theme.updateAvailable
-                    ? `<button type="button" class="fmvc-btn fmvc-btn-dark fmvc-upd-btn" data-type="theme" data-target="${esc(d.theme.activeSlug)}" data-name="${esc(d.theme.activeName)}">Update Theme &amp; Verify</button>`
-                    : `<span class="fmvc-pill fmvc-pill-green">Up to date</span>`
-                }</td>
-                <td>${selectHtml("fmvc-theme-status", STATUS_OPTS, c.themeStatus, "Theme update status")}</td>
-                <td id="fmvc-res-theme" class="fmvc-muted">—</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
+        <section class="fmvc-box">
+          <div class="fmvc-box-head">
+            <h2>Step 3 · Active Theme</h2>
+          </div>
+          <div class="fmvc-inline" style="justify-content:space-between;margin-bottom:10px">
+            <div>
+              <strong>${esc(d.theme.activeName)}</strong><br>
+              <span class="fmvc-muted" id="fmvc-ver-theme">${esc(d.theme.version)} ${d.theme.updateAvailable ? "→ " + esc(d.theme.latestVersion) : "(Up to date)"}</span>
+            </div>
+            <div id="fmvc-act-theme">${
+              d.theme.updateAvailable
+                ? `<button type="button" class="fmvc-btn fmvc-btn-dark fmvc-upd-btn" data-type="theme" data-target="${esc(d.theme.activeSlug)}" data-name="${esc(d.theme.activeName)}">Update Theme &amp; Verify</button>`
+                : `<span class="fmvc-pill fmvc-pill-green">Up to date</span>`
+            }</div>
+          </div>
+          <div class="fmvc-inline" style="justify-content:space-between">
+            <div class="fmvc-inline">
+              <span class="fmvc-muted">Sheet status:</span>
+              ${selectHtml("fmvc-theme-status", STATUS_OPTS, c.themeStatus, "Theme update status")}
+            </div>
+            <span id="fmvc-res-theme" class="fmvc-muted"></span>
+          </div>
+        </section>
+      </div>
 
-      <!-- STEP 4: PLUGINS ONLY -->
+      <!-- STEP 4: PLUGINS ONLY (WITH SEARCH & FILTER CHIPS) -->
       <section class="fmvc-box">
         <div class="fmvc-box-head">
-          <h2>Step 4 · Plugins (${d.plugins.length} total · ${activeCount} active · ${inactiveCount} deactivated · ${updatablePlugins} update${updatablePlugins === 1 ? "" : "s"} waiting)</h2>
-          <span class="fmvc-muted">Active plugins automatically stay active after updating.</span>
+          <h2>Step 4 · Plugins (${d.plugins.length} total · ${updatablePlugins} updates waiting)</h2>
+          <div class="fmvc-inline">
+            <label class="fmvc-safety-bar ${skipDeactivated ? "" : "is-unlocked"}" style="cursor:pointer">
+              <input type="checkbox" id="fmvc-skip-deactivated"${skipDeactivated ? " checked" : ""}>
+              ${skipDeactivated ? "Skip deactivated plugins (Safe)" : "Deactivated plugin updates ALLOWED"}
+            </label>
+            <button type="button" class="fmvc-btn fmvc-btn-chip fmvc-filter-chip ${pluginFilter === "all" ? "is-active" : ""}" data-filter="all">All (${d.plugins.length})</button>
+            <button type="button" class="fmvc-btn fmvc-btn-chip fmvc-filter-chip ${pluginFilter === "updates" ? "is-active" : ""}" data-filter="updates">Updates (${updatablePlugins})</button>
+            <button type="button" class="fmvc-btn fmvc-btn-chip fmvc-filter-chip ${pluginFilter === "active" ? "is-active" : ""}" data-filter="active">Active (${activeCount})</button>
+            <button type="button" class="fmvc-btn fmvc-btn-chip fmvc-filter-chip ${pluginFilter === "deactivated" ? "is-active" : ""}" data-filter="deactivated">Deactivated (${inactiveCount})</button>
+            <input type="search" class="fmvc-input" id="fmvc-plugin-search" value="${esc(pluginSearch)}" placeholder="Search plugins…" style="min-height:30px;width:180px">
+          </div>
         </div>
         <div class="fmvc-table-wrap">
           <table class="fmvc-table">
@@ -518,23 +685,38 @@
               </tr>
             </thead>
             <tbody>
-              ${d.plugins
-                .map(
-                  (p, idx) => `
-                <tr>
-                  <td><strong>${esc(p.name)}</strong></td>
-                  <td id="fmvc-state-${idx}">${renderPluginStateCell(p, idx)}</td>
-                  <td id="fmvc-ver-${idx}">${esc(p.version)} ${p.updateAvailable ? "→ <strong>" + esc(p.latestVersion) + "</strong>" : "(Up to date)"}</td>
-                  <td id="fmvc-act-${idx}">${
-                    p.updateAvailable
-                      ? `<button type="button" class="fmvc-btn fmvc-btn-dark fmvc-upd-btn" data-type="plugin" data-target="${esc(p.file)}" data-name="${esc(p.name)}" data-idx="${idx}">Update &amp; Verify</button>`
-                      : `<span class="fmvc-pill fmvc-pill-green">Up to date</span>`
-                  }</td>
-                  <td>${selectHtml(`fmvc-plug-${idx}`, STATUS_OPTS, c.pluginStatuses[p.name] || "Currently not for updation", `${p.name} update status`, `data-plugin-name="${esc(p.name)}"`)}</td>
-                  <td id="fmvc-res-${idx}" class="fmvc-muted">—</td>
-                </tr>`
-                )
-                .join("")}
+              ${
+                visiblePlugins.length === 0
+                  ? `<tr><td colspan="6" class="fmvc-muted">No plugins match this filter.</td></tr>`
+                  : visiblePlugins
+                      .map(
+                        ({ p, idx }) => {
+                          const phpBad = p.phpCompatible === false;
+                          const wpBad = p.wpCompatible === false;
+                          let updateCell = `<span class="fmvc-pill fmvc-pill-green">Up to date</span>`;
+                          if (p.updateAvailable) {
+                            if (phpBad || wpBad) {
+                              const reqLabel = phpBad ? `Needs PHP ${esc(p.requiresPhp)}+` : `Needs WP ${esc(p.requiresWp)}+`;
+                              updateCell = `<span class="fmvc-pill fmvc-pill-red" title="Blocked automatically to prevent fatal PHP/WP errors">Blocked (${reqLabel})</span>`;
+                            } else if (!p.active && skipDeactivated) {
+                              updateCell = `<span class="fmvc-pill" title="Deactivated plugins are skipped by default. Uncheck 'Skip deactivated plugins' above to update.">Skipped (Deactivated)</span>`;
+                            } else {
+                              updateCell = `<button type="button" class="fmvc-btn fmvc-btn-dark fmvc-upd-btn" data-type="plugin" data-target="${esc(p.file)}" data-name="${esc(p.name)}" data-idx="${idx}">Update &amp; Verify</button>`;
+                            }
+                          }
+                          return `
+                      <tr>
+                        <td><strong>${esc(p.name)}</strong></td>
+                        <td id="fmvc-state-${idx}">${renderPluginStateCell(p, idx)}</td>
+                        <td id="fmvc-ver-${idx}">${esc(p.version)} ${p.updateAvailable ? "→ <strong>" + esc(p.latestVersion) + "</strong>" : "(Up to date)"}</td>
+                        <td id="fmvc-act-${idx}">${updateCell}</td>
+                        <td>${selectHtml(`fmvc-plug-${idx}`, STATUS_OPTS, c.pluginStatuses[p.name] || "Currently not for updation", `${p.name} update status`, `data-plugin-name="${esc(p.name)}"`)}</td>
+                        <td id="fmvc-res-${idx}" class="fmvc-muted">—</td>
+                      </tr>`;
+                        }
+                      )
+                      .join("")
+              }
             </tbody>
           </table>
         </div>
@@ -603,7 +785,7 @@
                   <td>${esc(u.role)}</td>
                   <td>${esc(u.registered)}</td>
                   <td>${u.flags.length ? u.flags.map((f) => `<span class="fmvc-pill fmvc-pill-red">${esc(f)}</span>`).join(" ") : `<span class="fmvc-pill fmvc-pill-green">OK</span>`}</td>
-                  <td>${!u.isSelf && !u.isAdmin ? `<button type="button" class="fmvc-btn fmvc-btn-no fmvc-btn-sm fmvc-del-user" data-id="${u.id}" data-login="${esc(u.login)}">Delete</button>` : `<span class="fmvc-muted">${u.isAdmin ? "Admin (protected)" : "—"}</span>`}</td>
+                  <td>${!u.isSelf && !u.isAdmin ? renderDeleteControl("user", u.id, u.login, "Delete") : `<span class="fmvc-muted">${u.isAdmin ? "Admin (protected)" : "—"}</span>`}</td>
                 </tr>`
               )
               .join("")}</tbody>
@@ -636,7 +818,7 @@
                           <td><strong>${esc(p.title)}</strong><br><span class="fmvc-muted">${esc(p.author)} · ${esc(p.categories || "Uncategorized")}</span></td>
                           <td>${esc(p.status)}</td>
                           <td>${esc(p.date)}</td>
-                          <td><button type="button" class="fmvc-btn fmvc-btn-no fmvc-btn-sm fmvc-trash-post" data-id="${p.id}">Trash</button></td>
+                          <td>${renderDeleteControl("post", p.id, p.title, "Trash")}</td>
                         </tr>`
                       )
                       .join("")
@@ -651,7 +833,7 @@
                   (cat) => `<tr>
                     <td><strong>${esc(cat.name)}</strong> <span class="fmvc-muted">(${esc(cat.slug)})</span></td>
                     <td>${cat.count}</td>
-                    <td>${!cat.isDefault ? `<button type="button" class="fmvc-btn fmvc-btn-no fmvc-btn-sm fmvc-del-cat" data-id="${cat.id}" data-name="${esc(cat.name)}">Delete</button>` : `<span class="fmvc-muted">Default</span>`}</td>
+                    <td>${!cat.isDefault ? renderDeleteControl("cat", cat.id, cat.name, "Delete") : `<span class="fmvc-muted">Default</span>`}</td>
                   </tr>`
                 )
                 .join("")}</tbody>
@@ -687,15 +869,46 @@
         <div id="fmvc-logbook-list">${renderLogBookTable(d.logbook || [])}</div>
       </section>
 
-      <!-- STEP 9: COMMENTS & SHEET EXPORT -->
+      <!-- STEP 9: COMMENTS & FLEXIBLE GOOGLE SHEETS COPY / EXPORT -->
       <section class="fmvc-box">
         <div class="fmvc-box-head">
-          <h2>Step 9 · Comments &amp; Export to Google Sheets</h2>
-          <div class="fmvc-inline">
-            <button type="button" class="fmvc-btn" id="fmvc-copy-tsv">Copy for Google Sheets</button>
-            <button type="button" class="fmvc-btn fmvc-btn-dark" id="fmvc-save-btn">Save Checklist</button>
+          <h2>Step 9 · Comments &amp; Copy for Google Sheets</h2>
+          <button type="button" class="fmvc-btn fmvc-btn-dark" id="fmvc-save-btn">Save Checklist</button>
+        </div>
+
+        <div class="fmvc-export-panel">
+          <div class="fmvc-inline" style="justify-content:space-between">
+            <div class="fmvc-inline">
+              <label for="fmvc-export-filter" style="font-size:12px;font-weight:600">Plugin rows to copy:</label>
+              <select id="fmvc-export-filter" class="fmvc-select" aria-label="Filter plugin rows for sheet export">
+                <option value="all"${exportOpts.statusFilter === "all" ? " selected" : ""}>All plugins (Yes + No + Up to date)</option>
+                <option value="yes"${exportOpts.statusFilter === "yes" ? " selected" : ""}>Only Yes (updated)</option>
+                <option value="no"${exportOpts.statusFilter === "no" ? " selected" : ""}>Only No (failed / pending)</option>
+                <option value="yes_no"${exportOpts.statusFilter === "yes_no" ? " selected" : ""}>Only Yes &amp; No (skip Up to date)</option>
+              </select>
+            </div>
+            <div class="fmvc-inline">
+              <span class="fmvc-muted" id="fmvc-export-count">${previewRowCount} row${previewRowCount === 1 ? "" : "s"} ready</span>
+              <button type="button" class="fmvc-btn fmvc-btn-yes" id="fmvc-copy-tsv">Copy for Google Sheets</button>
+              <button type="button" class="fmvc-btn" id="fmvc-export-csv-inline">Download CSV</button>
+            </div>
+          </div>
+          <div class="fmvc-inline" style="gap:16px">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
+              <input type="checkbox" id="fmvc-opt-sitename"${exportOpts.includeSiteName ? " checked" : ""}>
+              Include Website Name (<strong>${esc(d.siteName || d.siteUrl)}</strong>)
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
+              <input type="checkbox" id="fmvc-opt-checks"${exportOpts.includeSiteChecks ? " checked" : ""}>
+              Include User / Post / Email / Core check columns
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
+              <input type="checkbox" id="fmvc-opt-headers"${exportOpts.includeHeaders ? " checked" : ""}>
+              Include Header Row
+            </label>
           </div>
         </div>
+
         <label class="screen-reader-text" for="fmvc-comments">Maintenance comments</label>
         <textarea class="fmvc-textarea" id="fmvc-comments" placeholder="Any notes about broken plugins, removed spam, or skipped updates…">${esc(c.comments)}</textarea>
       </section>
@@ -724,9 +937,9 @@
               bindToggleHandlers();
             }
           }
-          notify(`${name} is now ${res.active ? "Active" : "Deactivated"}.`);
+          notify(`${name} is now ${res.active ? "Active" : "Deactivated"}.`, "ok");
         } catch (e) {
-          notify(`Could not toggle ${name}: ${e.message}`);
+          notify(`Could not toggle ${name}: ${e.message}`, "err");
           render();
         } finally {
           setBusy(false);
@@ -735,11 +948,43 @@
     });
   }
 
+  function updateExportPreviewCount() {
+    const el = document.getElementById("fmvc-export-count");
+    if (!el) return;
+    const n = Math.max(0, buildSheetRows().length - (exportOpts.includeHeaders ? 1 : 0));
+    el.textContent = `${n} row${n === 1 ? "" : "s"} ready`;
+  }
+
   function bindEvents() {
+    document.getElementById("fmvc-skip-deactivated")?.addEventListener("change", (ev) => {
+      skipDeactivated = Boolean(ev.target.checked);
+      render();
+      notify(
+        skipDeactivated
+          ? "Safe Mode: deactivated plugins will be skipped during updates."
+          : "Deactivated plugin updates unlocked (they will remain deactivated after update).",
+        skipDeactivated ? "ok" : "err"
+      );
+    });
+
+    document.getElementById("fmvc-unlock-delete")?.addEventListener("change", (ev) => {
+      deleteUnlocked = Boolean(ev.target.checked);
+      pendingConfirmKey = null;
+      render();
+      notify(
+        deleteUnlocked
+          ? "Delete controls unlocked — every delete still requires a 2nd confirmation click."
+          : "Delete controls locked (Safe Mode).",
+        deleteUnlocked ? "err" : "ok"
+      );
+    });
+
     document.getElementById("fmvc-lock-gate")?.addEventListener("click", async () => {
       if (!window.confirm("Start a brand new maintenance session? Your permanent Log Book will NOT be deleted.")) return;
       state = await api("/reset-session", "POST");
       initChecklist(state);
+      deleteUnlocked = false;
+      pendingConfirmKey = null;
       render();
       notify("Session reset. Confirm pre-flight to start a fresh visit.");
     });
@@ -749,6 +994,45 @@
       await saveChecklist();
       await loadState();
       notify(checklist.ignoreMinorText ? "Minor text jitter tolerance enabled (<=10 words / <=60 chars or 1%)." : "Strict 0-character tolerance enabled.");
+    });
+
+    // Plugin search & filter chips
+    document.querySelectorAll(".fmvc-filter-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        pluginFilter = chip.dataset.filter;
+        render();
+      });
+    });
+    const searchEl = document.getElementById("fmvc-plugin-search");
+    if (searchEl) {
+      searchEl.addEventListener("input", () => {
+        pluginSearch = searchEl.value;
+        const pos = searchEl.selectionStart;
+        render();
+        const nextEl = document.getElementById("fmvc-plugin-search");
+        if (nextEl) {
+          nextEl.focus();
+          if (typeof pos === "number") nextEl.setSelectionRange(pos, pos);
+        }
+      });
+    }
+
+    // Export options bindings
+    document.getElementById("fmvc-export-filter")?.addEventListener("change", (ev) => {
+      exportOpts.statusFilter = ev.target.value;
+      updateExportPreviewCount();
+    });
+    document.getElementById("fmvc-opt-sitename")?.addEventListener("change", (ev) => {
+      exportOpts.includeSiteName = Boolean(ev.target.checked);
+      updateExportPreviewCount();
+    });
+    document.getElementById("fmvc-opt-checks")?.addEventListener("change", (ev) => {
+      exportOpts.includeSiteChecks = Boolean(ev.target.checked);
+      updateExportPreviewCount();
+    });
+    document.getElementById("fmvc-opt-headers")?.addEventListener("change", (ev) => {
+      exportOpts.includeHeaders = Boolean(ev.target.checked);
+      updateExportPreviewCount();
     });
 
     const mapSelect = (id, key) => {
@@ -775,17 +1059,63 @@
         checklist.pluginStatuses[sel.dataset.pluginName] = sel.value;
         applySelectTone(sel);
         saveChecklist();
+        updateExportPreviewCount();
       });
     });
 
     bindToggleHandlers();
+
+    // Two-step inline delete handlers
+    document.querySelectorAll(".fmvc-arm-del").forEach((b) => {
+      b.addEventListener("click", () => {
+        pendingConfirmKey = b.dataset.key;
+        render();
+      });
+    });
+    document.querySelectorAll(".fmvc-cancel-del").forEach((b) => {
+      b.addEventListener("click", () => {
+        pendingConfirmKey = null;
+        render();
+      });
+    });
+    document.querySelectorAll(".fmvc-confirm-del").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const kind = b.dataset.kind;
+        const id = b.dataset.id;
+        const label = b.dataset.label;
+        pendingConfirmKey = null;
+        try {
+          if (kind === "user") {
+            await api("/quick-action", "POST", { action: "delete_user", id: Number(id) });
+            await loadState();
+            notify(`Deleted user "${label}".`, "ok");
+          } else if (kind === "post") {
+            await api("/quick-action", "POST", { action: "trash_post", id: Number(id) });
+            await loadState();
+            notify(`Moved post "${label}" to Trash.`, "ok");
+          } else if (kind === "cat") {
+            await api("/quick-action", "POST", { action: "delete_category", id: Number(id) });
+            await loadState();
+            notify(`Deleted category "${label}".`, "ok");
+          } else if (kind === "log") {
+            const logs = await api(`/logbook/${encodeURIComponent(id)}`, "DELETE");
+            state.logbook = logs;
+            render();
+            notify(`Removed Log Book entry (${label}).`, "ok");
+          }
+        } catch (e) {
+          notify(e.message, "err");
+          render();
+        }
+      });
+    });
 
     const commentsEl = document.getElementById("fmvc-comments");
     if (commentsEl) commentsEl.addEventListener("input", () => { checklist.comments = commentsEl.value; });
 
     document.getElementById("fmvc-save-btn")?.addEventListener("click", async () => {
       await saveChecklist();
-      notify("Checklist saved.");
+      notify("Checklist saved.", "ok");
     });
 
     document.getElementById("fmvc-verify-now")?.addEventListener("click", async () => {
@@ -797,9 +1127,9 @@
         state.afterCrawl = v.afterCrawl;
         state.compare = v.compare;
         render();
-        notify(v.compare.summary);
+        notify(v.compare.summary, v.compare.equal ? "ok" : "err");
       } catch (e) {
-        notify("Verify failed: " + e.message);
+        notify("Verify failed: " + e.message, "err");
       } finally {
         setBusy(false);
         setProgress(false);
@@ -813,9 +1143,9 @@
         state.afterCrawl = res.afterCrawl;
         state.compare = res.compare;
         render();
-        notify("Accepted current site counts as the new Before baseline.");
+        notify("Accepted current site counts as the new Before baseline.", "ok");
       } catch (e) {
-        notify("Failed: " + e.message);
+        notify("Failed: " + e.message, "err");
       }
     });
 
@@ -839,10 +1169,10 @@
         state.adminEmail = email;
         checklist.emailUpdated = "Yes";
         await saveChecklist();
-        notify(`WP admin email updated to ${email}.`);
+        notify(`WP admin email updated to ${email}.`, "ok");
         render();
       } catch (e) {
-        notify("Email update failed: " + e.message);
+        notify("Email update failed: " + e.message, "err");
       }
     });
 
@@ -852,10 +1182,10 @@
         state.usersCanRegister = false;
         checklist.uncheckRegister = "Yes";
         await saveChecklist();
-        notify('"Anyone can register" has been unchecked.');
+        notify('"Anyone can register" has been unchecked.', "ok");
         render();
       } catch (e) {
-        notify("Failed: " + e.message);
+        notify("Failed: " + e.message, "err");
       }
     });
 
@@ -863,7 +1193,7 @@
       checklist.userCheck = "Yes";
       await saveChecklist();
       render();
-      notify("Users check marked Yes.");
+      notify("Users check marked Yes.", "ok");
     });
 
     document.getElementById("fmvc-mark-posts-cats")?.addEventListener("click", async () => {
@@ -871,7 +1201,7 @@
       checklist.categoryCheck = "Yes";
       await saveChecklist();
       render();
-      notify("Posts & Categories marked Yes.");
+      notify("Posts & Categories marked Yes.", "ok");
     });
 
     document.getElementById("fmvc-save-log")?.addEventListener("click", async () => {
@@ -880,7 +1210,7 @@
       const timing = document.getElementById("fmvc-log-timing").value;
       const notes = document.getElementById("fmvc-log-notes").value.trim();
       if (!name) {
-        notify("Please enter your name before saving to the Log Book.");
+        notify("Please enter your name before saving to the Log Book.", "err");
         return;
       }
       try {
@@ -889,64 +1219,28 @@
         checklist.logSavedToday = true;
         await saveChecklist();
         render();
-        notify(`Saved permanent Log Book entry for ${name} (${timing}).`);
+        notify(`Saved permanent Log Book entry for ${name} (${timing}).`, "ok");
       } catch (e) {
-        notify("Log Book save failed: " + e.message);
+        notify("Log Book save failed: " + e.message, "err");
       }
-    });
-
-    document.querySelectorAll(".fmvc-del-log").forEach((b) => {
-      b.addEventListener("click", async () => {
-        if (!window.confirm("Remove this Log Book entry?")) return;
-        const logs = await api(`/logbook/${encodeURIComponent(b.dataset.id)}`, "DELETE");
-        state.logbook = logs;
-        render();
-      });
     });
 
     document.getElementById("fmvc-export-logbook")?.addEventListener("click", exportLogBookCsv);
 
-    document.querySelectorAll(".fmvc-del-user").forEach((b) => {
-      b.addEventListener("click", async () => {
-        if (!window.confirm(`Delete user "${b.dataset.login}"?`)) return;
-        try {
-          await api("/quick-action", "POST", { action: "delete_user", id: Number(b.dataset.id) });
-          await loadState();
-          notify(`Deleted user ${b.dataset.login}.`);
-        } catch (e) {
-          notify(e.message);
-        }
-      });
-    });
-
-    document.querySelectorAll(".fmvc-trash-post").forEach((b) => {
-      b.addEventListener("click", async () => {
-        try {
-          await api("/quick-action", "POST", { action: "trash_post", id: Number(b.dataset.id) });
-          await loadState();
-          notify(`Moved post #${b.dataset.id} to Trash.`);
-        } catch (e) {
-          notify(e.message);
-        }
-      });
-    });
-
-    document.querySelectorAll(".fmvc-del-cat").forEach((b) => {
-      b.addEventListener("click", async () => {
-        if (!window.confirm(`Delete category "${b.dataset.name}"?`)) return;
-        try {
-          await api("/quick-action", "POST", { action: "delete_category", id: Number(b.dataset.id) });
-          await loadState();
-          notify(`Deleted category ${b.dataset.name}.`);
-        } catch (e) {
-          notify(e.message);
-        }
-      });
-    });
-
     document.getElementById("fmvc-copy-tsv")?.addEventListener("click", () => {
-      const tsv = buildSheetRows().map((r) => r.map(safeSheetCell).join("\t")).join("\n");
-      navigator.clipboard.writeText(tsv).then(() => notify("Copied 13-column rows — paste directly into Google Sheets or Excel!"));
+      const rows = buildSheetRows();
+      if (!rows.length) {
+        notify("No rows match your selected copy filter.", "err");
+        return;
+      }
+      const tsv = rows.map((r) => r.map(safeSheetCell).join("\t")).join("\n");
+      navigator.clipboard.writeText(tsv).then(() =>
+        notify(`Copied ${rows.length} row(s) for "${state.siteName || state.siteUrl}" — paste directly into Google Sheets!`, "ok")
+      );
+    });
+
+    document.getElementById("fmvc-export-csv-inline")?.addEventListener("click", () => {
+      downloadCsv(buildSheetRows(), `maintenance-${checklist.date}.csv`);
     });
   }
 
@@ -971,9 +1265,16 @@
     try {
       setProgress(true, `Step 1/2: Installing latest version of ${name} (preserving active state)…`, 40);
       if (resCell) resCell.innerHTML = `<span class="fmvc-spinner"></span> Installing update…`;
-      const upd = await api("/update-item", "POST", { type, target });
+      const upd = await api("/update-item", "POST", { type, target, allow_inactive: !skipDeactivated });
 
       clearInterval(timer);
+
+      if (upd.skipped) {
+        const msg = upd.error || "Skipped (deactivated).";
+        if (resCell) resCell.innerHTML = `<span class="fmvc-pill">SKIPPED</span> <span class="fmvc-muted">${esc(msg)}</span>`;
+        notify(`${name}: ${msg}`);
+        return true;
+      }
 
       if (!upd.updated) {
         const msg = upd.error || "Update failed.";
@@ -983,7 +1284,8 @@
         else checklist.pluginStatuses[name] = "No";
         setPluginNote(name, msg);
         await saveChecklist();
-        notify(`${name}: ${msg}`);
+        updateExportPreviewCount();
+        notify(`${name}: ${msg}`, "err");
         return false;
       }
 
@@ -1021,61 +1323,26 @@
 
       setPluginNote(name, ok ? "" : detail);
       await saveChecklist();
+      updateExportPreviewCount();
 
       if (resCell) {
         resCell.innerHTML = `<span class="fmvc-pill ${ok ? "fmvc-pill-green" : "fmvc-pill-red"}">${ok ? "OK" : "STOP"}</span> <span class="fmvc-muted">${esc(detail)}</span>`;
       }
-      notify(`${name}: ${detail}`);
+      notify(`${name}: ${detail}`, ok ? "ok" : "err");
       return ok;
     } catch (e) {
       clearInterval(timer);
-      if (resCell) resCell.innerHTML = `<span class="fmvc-pill fmvc-pill-red">ERROR</span> <span class="fmvc-muted">${esc(e.message)}</span>`;
-      notify(`${name} failed: ${e.message}`);
+      const msg = e.message || "Unexpected server error during update.";
+      if (resCell) resCell.innerHTML = `<span class="fmvc-pill fmvc-pill-red">ERROR</span> <span class="fmvc-muted">${esc(msg)}</span>`;
+      if (selEl) { selEl.value = "No"; applySelectTone(selEl); }
+      if (type === "theme") checklist.themeStatus = "No";
+      else checklist.pluginStatuses[name] = "No";
+      setPluginNote(name, msg);
+      await saveChecklist();
+      updateExportPreviewCount();
+      notify(`${name} failed: ${msg}`, "err");
       return false;
     }
-  }
-
-  function buildSheetRows() {
-    const headers = [
-      "Code run as per video",
-      "Updation Date",
-      "Wordpress version Updation",
-      "Theme Updation",
-      "Plugin Name",
-      "Plugin updation status",
-      "User check and update",
-      "Update WP email id",
-      "Uncheck user creation or post",
-      "Post check and take action",
-      "Post category",
-      "WP password change?",
-      "Comments",
-    ];
-    const rows = [headers];
-    const plugins = state.plugins.length ? state.plugins : [{ name: "(no plugins)" }];
-    plugins.forEach((p, i) => {
-      const status = checklist.pluginStatuses[p.name] || "Currently not for updation";
-      if (i === 0) {
-        rows.push([
-          checklist.codeRun || "No",
-          checklist.date,
-          checklist.coreStatus,
-          checklist.themeStatus,
-          p.name,
-          status,
-          checklist.userCheck,
-          checklist.emailUpdated,
-          checklist.uncheckRegister,
-          checklist.postCheck,
-          checklist.categoryCheck,
-          checklist.passwordChange,
-          checklist.comments,
-        ]);
-      } else {
-        rows.push(["", "", "", "", p.name, status, "", "", "", "", "", "", ""]);
-      }
-    });
-    return rows;
   }
 
   function downloadCsv(rows, filename) {
@@ -1093,6 +1360,7 @@
 
   function exportLogBookCsv() {
     const headers = [
+      "Website",
       "Date & Time",
       "Name",
       "Timing",
@@ -1106,11 +1374,13 @@
       "Hyperlinks (After)",
       "Notes",
     ];
+    const siteLabel = state.siteName ? `${state.siteName} (${state.siteUrl})` : state.siteUrl || "";
     const rows = [headers];
     for (const l of state.logbook || []) {
       const b = l.before || {};
       const a = l.after || {};
       rows.push([
+        siteLabel,
         l.dateTime,
         l.name,
         l.timing,
@@ -1125,7 +1395,7 @@
         l.notes || "",
       ]);
     }
-    downloadCsv(rows, `wp-maintenance-logbook-${checklist.date}.csv`);
+    downloadCsv(rows, `maintenance-logbook-${checklist.date}.csv`);
   }
 
   async function loadState() {
@@ -1141,9 +1411,9 @@
       state = await api("/refresh", "POST");
       initChecklist(state);
       render();
-      notify("Update list refreshed.");
+      notify("Update list refreshed.", "ok");
     } catch (e) {
-      notify("Refresh failed: " + e.message);
+      notify("Refresh failed: " + e.message, "err");
     }
   });
 
@@ -1157,9 +1427,9 @@
       state.compare = null;
       render();
       const t = res.beforeCrawl.totals;
-      notify(`Before baseline saved: ${t.okPages} pages, ${t.sections} sections, ${t.menuLinks} menu links, ${t.hyperlinks} links, ${t.images} images, ${t.words} words, ${t.chars} chars.`);
+      notify(`Before baseline saved: ${t.okPages} pages, ${t.sections} sections, ${t.menuLinks} menu links, ${t.hyperlinks} links, ${t.images} images, ${t.words} words, ${t.chars} chars.`, "ok");
     } catch (e) {
-      notify("Crawl failed: " + e.message);
+      notify("Crawl failed: " + e.message, "err");
     } finally {
       setBusy(false);
       setProgress(false);
@@ -1177,12 +1447,31 @@
       const box = document.getElementById("fmvc-baseline-box");
       if (box) box.innerHTML = renderBeforeAfterTable(state.beforeCrawl, null, null);
 
-      const list = state.plugins
+      const allUpdatable = state.plugins
         .map((p, idx) => ({ p, idx }))
         .filter(({ p }) => p.updateAvailable);
 
+      const skippedDeactivated = [];
+      const skippedIncompatible = [];
+      const list = allUpdatable.filter(({ p }) => {
+        if (p.phpCompatible === false || p.wpCompatible === false) {
+          skippedIncompatible.push(p.name);
+          return false;
+        }
+        if (skipDeactivated && !p.active) {
+          skippedDeactivated.push(p.name);
+          return false;
+        }
+        return true;
+      });
+
+      const skipParts = [];
+      if (skippedDeactivated.length) skipParts.push(`${skippedDeactivated.length} deactivated`);
+      if (skippedIncompatible.length) skipParts.push(`${skippedIncompatible.length} PHP/WP-incompatible`);
+      const skipSummary = skipParts.length ? ` (safely skipped ${skipParts.join(" and ")})` : "";
+
       if (!list.length) {
-        notify("Before baseline captured. All plugins are already up to date.");
+        notify(`Before baseline captured. No eligible plugins to update${skipSummary}.`, "ok");
         return;
       }
 
@@ -1190,15 +1479,15 @@
         const { p, idx } = list[i];
         const ok = await runSingleUpdate("plugin", p.file, p.name, idx);
         if (!ok) {
-          notify(`Stopped at "${p.name}". Check the Before vs After table above.`);
+          notify(`Stopped at "${p.name}". Check the Verification Result & Before vs After table above.`, "err");
           return;
         }
       }
 
-      setProgress(true, "All plugins updated & verified!", 100);
-      notify(`Done! Updated ${list.length} plugin(s) 1-by-1 and all website structure checks passed.`);
+      setProgress(true, "All eligible plugins updated & verified!", 100);
+      notify(`Done! Updated ${list.length} plugin(s) 1-by-1${skipSummary} and all website structure checks passed.`, "ok");
     } catch (e) {
-      notify("Auto-update error: " + e.message);
+      notify("Auto-update error: " + e.message, "err");
     } finally {
       setBusy(false);
       setProgress(false);
@@ -1206,7 +1495,7 @@
   });
 
   document.getElementById("fmvc-export-csv").addEventListener("click", () => {
-    downloadCsv(buildSheetRows(), `wp-maintenance-${checklist.date}.csv`);
+    downloadCsv(buildSheetRows(), `maintenance-${checklist.date}.csv`);
   });
 
   loadState().catch((e) => {

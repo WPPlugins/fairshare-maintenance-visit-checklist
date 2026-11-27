@@ -3,7 +3,7 @@
  * Plugin Name:       Fairshare Maintenance Visit Checklist
  * Plugin URI:        https://websiteswatch.com/
  * Description:       Guided periodic maintenance checklist with Before/After page crawler, safe 1-by-1 plugin updates, log book, and spreadsheet export.
- * Version:           3.1.2
+ * Version:           3.2.1
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            Keshav Grover
@@ -22,7 +22,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 if ( ! defined( 'FMVC_VERSION' ) ) {
-	define( 'FMVC_VERSION', '3.1.2' );
+	define( 'FMVC_VERSION', '3.2.1' );
 }
 if ( ! defined( 'FMVC_PLUGIN_DIR' ) ) {
 	define( 'FMVC_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
@@ -292,16 +292,21 @@ if ( ! class_exists( __NAMESPACE__ . '\\Maintenance_Panel' ) ) {
 						return 'theme' === $type ? current_user_can( 'update_themes' ) : current_user_can( 'update_plugins' );
 					},
 					'args'                => array(
-						'type'   => array(
+						'type'           => array(
 							'required'          => true,
 							'type'              => 'string',
 							'enum'              => array( 'plugin', 'theme' ),
 							'sanitize_callback' => 'sanitize_key',
 						),
-						'target' => array(
+						'target'         => array(
 							'required'          => true,
 							'type'              => 'string',
 							'sanitize_callback' => 'sanitize_text_field',
+						),
+						'allow_inactive' => array(
+							'required' => false,
+							'type'     => 'boolean',
+							'default'  => false,
 						),
 					),
 					'callback'            => array( __CLASS__, 'api_update_item' ),
@@ -468,6 +473,10 @@ if ( ! class_exists( __NAMESPACE__ . '\\Maintenance_Panel' ) ) {
 				$ver     = (string) ( $data['Version'] ?? '' );
 				$new_ver = ( $upd && ! empty( $upd->new_version ) ) ? (string) $upd->new_version : null;
 				$avail   = ( null !== $new_ver && version_compare( $ver, $new_ver, '<' ) );
+				$req_php = ( $upd && ! empty( $upd->requires_php ) ) ? (string) $upd->requires_php : (string) ( $data['RequiresPHP'] ?? '' );
+				$req_wp  = ( $upd && ! empty( $upd->requires ) ) ? (string) $upd->requires : (string) ( $data['RequiresWP'] ?? '' );
+				$php_ok  = ( '' === $req_php ) || ! function_exists( 'is_php_version_compatible' ) || is_php_version_compatible( $req_php );
+				$wp_ok   = ( '' === $req_wp ) || ! function_exists( 'is_wp_version_compatible' ) || is_wp_version_compatible( $req_wp );
 				$rows[]  = array(
 					'file'            => $file,
 					'name'            => (string) ( $data['Name'] ?? $file ),
@@ -476,6 +485,10 @@ if ( ! class_exists( __NAMESPACE__ . '\\Maintenance_Panel' ) ) {
 					'active'          => is_plugin_active( $file ),
 					'networkActive'   => is_multisite() && is_plugin_active_for_network( $file ),
 					'updateAvailable' => $avail,
+					'requiresPhp'     => $req_php,
+					'requiresWp'      => $req_wp,
+					'phpCompatible'   => $php_ok,
+					'wpCompatible'    => $wp_ok,
 				);
 			}
 			usort( $rows, static fn( $a, $b ) => strcasecmp( $a['name'], $b['name'] ) );
@@ -667,6 +680,7 @@ if ( ! class_exists( __NAMESPACE__ . '\\Maintenance_Panel' ) ) {
 						'data' => array(
 							'siteName'         => get_bloginfo( 'name' ),
 							'siteUrl'          => home_url( '/' ),
+							'phpVersion'       => PHP_VERSION,
 							'date'             => current_time( 'd-m-Y' ),
 							'isSsl'            => is_ssl(),
 							'blogPublic'       => '1' === (string) get_option( 'blog_public', '1' ),
@@ -897,12 +911,52 @@ if ( ! class_exists( __NAMESPACE__ . '\\Maintenance_Panel' ) ) {
 			if ( ! self::acquire_lock() ) {
 				return new \WP_REST_Response( array( 'ok' => false, 'error' => 'Another update is currently running.' ), 409 );
 			}
+			$in_update = true;
+			$type      = (string) $req->get_param( 'type' );
+			$target    = (string) $req->get_param( 'target' );
+			$allow_in  = (bool) $req->get_param( 'allow_inactive' );
+
+			// Catch fatal PHP errors (E_COMPILE_ERROR, E_ERROR, E_PARSE) that try/catch cannot trap.
+			register_shutdown_function(
+				static function () use ( &$in_update, $type, $target ): void {
+					if ( ! $in_update ) {
+						return;
+					}
+					$last   = error_get_last();
+					$fatals = array( E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR );
+					if ( ! is_array( $last ) || ! in_array( (int) ( $last['type'] ?? 0 ), $fatals, true ) ) {
+						return;
+					}
+					self::release_lock();
+
+					$auto_deactivated = false;
+					if ( 'plugin' === $type && '' !== $target ) {
+						$active_list = get_option( 'active_plugins', array() );
+						if ( is_array( $active_list ) && in_array( $target, $active_list, true ) ) {
+							$active_list = array_values( array_diff( $active_list, array( $target ) ) );
+							update_option( 'active_plugins', $active_list );
+							$auto_deactivated = true;
+						}
+					}
+
+					if ( ! headers_sent() ) {
+						header( 'Content-Type: application/json; charset=utf-8', true, 500 );
+					}
+					$msg = sprintf(
+						'Fatal PHP error during update%s: %s (in %s line %d).',
+						$auto_deactivated ? ' (plugin auto-deactivated to keep site online)' : '',
+						(string) ( $last['message'] ?? 'Unknown fatal error' ),
+						basename( (string) ( $last['file'] ?? '' ) ),
+						(int) ( $last['line'] ?? 0 )
+					);
+					echo wp_json_encode( array( 'ok' => false, 'fatal' => true, 'error' => $msg ) );
+				}
+			);
+
 			try {
 				if ( function_exists( 'wp_raise_memory_limit' ) ) {
 					wp_raise_memory_limit( 'admin' );
 				}
-				$type   = (string) $req->get_param( 'type' );
-				$target = (string) $req->get_param( 'target' );
 
 				require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
 				require_once ABSPATH . 'wp-admin/includes/file.php';
@@ -928,6 +982,60 @@ if ( ! class_exists( __NAMESPACE__ . '\\Maintenance_Panel' ) ) {
 					$version_before     = (string) ( $installed[ $target ]['Version'] ?? '' );
 					$was_active         = is_plugin_active( $target );
 					$was_network_active = is_multisite() && is_plugin_active_for_network( $target );
+
+					// Guard 1: Skip deactivated plugins unless explicitly allowed.
+					if ( ! $was_active && ! $allow_in ) {
+						return rest_ensure_response(
+							array(
+								'ok'   => true,
+								'data' => array(
+									'updated'       => false,
+									'skipped'       => true,
+									'versionBefore' => $version_before,
+									'versionAfter'  => $version_before,
+									'activeBefore'  => false,
+									'activeAfter'   => false,
+									'error'         => 'Skipped: plugin is deactivated. Uncheck "Skip deactivated plugins" if you want to update it.',
+								),
+							)
+						);
+					}
+
+					// Guard 2: Verify PHP & WordPress version compatibility BEFORE touching any files.
+					$up_trans = get_site_transient( 'update_plugins' );
+					$upd_info = ( is_object( $up_trans ) && isset( $up_trans->response[ $target ] ) ) ? $up_trans->response[ $target ] : null;
+					$req_php  = ( $upd_info && ! empty( $upd_info->requires_php ) ) ? (string) $upd_info->requires_php : '';
+					$req_wp   = ( $upd_info && ! empty( $upd_info->requires ) ) ? (string) $upd_info->requires : '';
+					if ( '' !== $req_php && function_exists( 'is_php_version_compatible' ) && ! is_php_version_compatible( $req_php ) ) {
+						return rest_ensure_response(
+							array(
+								'ok'   => true,
+								'data' => array(
+									'updated'       => false,
+									'versionBefore' => $version_before,
+									'versionAfter'  => $version_before,
+									'activeBefore'  => $was_active,
+									'activeAfter'   => $was_active,
+									'error'         => "Blocked: this update requires PHP {$req_php}+, but this site runs PHP " . PHP_VERSION . '.',
+								),
+							)
+						);
+					}
+					if ( '' !== $req_wp && function_exists( 'is_wp_version_compatible' ) && ! is_wp_version_compatible( $req_wp ) ) {
+						return rest_ensure_response(
+							array(
+								'ok'   => true,
+								'data' => array(
+									'updated'       => false,
+									'versionBefore' => $version_before,
+									'versionAfter'  => $version_before,
+									'activeBefore'  => $was_active,
+									'activeAfter'   => $was_active,
+									'error'         => "Blocked: this update requires WordPress {$req_wp}+.",
+								),
+							)
+						);
+					}
 				} else {
 					$themes = wp_get_themes();
 					if ( ! array_key_exists( $target, $themes ) ) {
@@ -950,17 +1058,33 @@ if ( ! class_exists( __NAMESPACE__ . '\\Maintenance_Panel' ) ) {
 						$msgs = method_exists( $skin, 'get_upgrade_messages' ) ? (array) $skin->get_upgrade_messages() : array();
 						$err  = ! empty( $msgs ) ? wp_strip_all_tags( end( $msgs ) ) : 'Upgrader could not update this plugin (premium license or permissions).';
 					}
+
+					// Flush PHP file stat cache and OPcache so renamed/new plugin files are resolved cleanly.
+					clearstatcache( true );
+					if ( function_exists( 'opcache_reset' ) ) {
+						@opcache_reset();
+					}
 					wp_clean_plugins_cache( true );
 
-					// Restore prior active state only when the plugin was already active before the user-initiated upgrade.
+					// Guarantee deactivated plugins NEVER become active after an update.
+					if ( ! $was_active && is_plugin_active( $target ) ) {
+						deactivate_plugins( $target, true, $was_network_active );
+					}
+
+					// Restore prior active state only when the plugin was already active and its main file exists.
 					if ( $was_active && ! is_plugin_active( $target ) ) {
-						$can_restore = $was_network_active
-							? current_user_can( 'manage_network_plugins' )
-							: current_user_can( 'activate_plugin', $target );
-						if ( $can_restore ) {
-							$act = activate_plugin( $target, '', $was_network_active, true );
-							if ( is_wp_error( $act ) ) {
-								$reactivation_error = $act->get_error_message();
+						$plugin_abs_path = WP_PLUGIN_DIR . '/' . $target;
+						if ( ! file_exists( $plugin_abs_path ) ) {
+							$reactivation_error = 'Main plugin file missing after extraction; kept deactivated to protect site.';
+						} else {
+							$can_restore = $was_network_active
+								? current_user_can( 'manage_network_plugins' )
+								: current_user_can( 'activate_plugin', $target );
+							if ( $can_restore ) {
+								$act = activate_plugin( $target, '', $was_network_active, true );
+								if ( is_wp_error( $act ) ) {
+									$reactivation_error = $act->get_error_message();
+								}
 							}
 						}
 					}
@@ -977,6 +1101,10 @@ if ( ! class_exists( __NAMESPACE__ . '\\Maintenance_Panel' ) ) {
 					} elseif ( ! $ok ) {
 						$msgs = method_exists( $skin, 'get_upgrade_messages' ) ? (array) $skin->get_upgrade_messages() : array();
 						$err  = ! empty( $msgs ) ? wp_strip_all_tags( end( $msgs ) ) : 'Theme upgrader could not update this theme.';
+					}
+					clearstatcache( true );
+					if ( function_exists( 'opcache_reset' ) ) {
+						@opcache_reset();
 					}
 					wp_clean_themes_cache( true );
 					$t_after         = wp_get_theme( $target );
@@ -1010,6 +1138,7 @@ if ( ! class_exists( __NAMESPACE__ . '\\Maintenance_Panel' ) ) {
 			} catch ( \Throwable $e ) {
 				return new \WP_REST_Response( array( 'ok' => false, 'error' => 'Update error: ' . $e->getMessage() ), 500 );
 			} finally {
+				$in_update = false;
 				self::release_lock();
 			}
 		}
